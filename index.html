@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>六面體截面 3D 模擬器</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: sans-serif; }
+        #canvas-container { width: 100vw; height: 100vh; }
+        .control-panel {
+            position: absolute;
+            top: 20px; left: 20px;
+            background: rgba(255, 255, 255, 0.95);
+            padding: 24px; border-radius: 16px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.2);
+            width: 340px; z-index: 10; border: 1px solid rgba(0,0,0,0.1);
+        }
+        input[type=range] { width: 100%; cursor: pointer; accent-color: #2563eb; height: 6px; }
+        label { font-weight: 700; font-size: 0.85rem; color: #1e293b; display: block; margin-top: 12px; }
+        .value-display { font-family: monospace; float: right; color: #2563eb; font-weight: bold; }
+        .btn-preset { 
+            font-size: 0.8rem; font-weight: 600; padding: 8px; 
+            background: #f8fafc; border: 1px solid #e2e8f0; 
+            border-radius: 8px; transition: all 0.2s; color: #475569;
+        }
+        .btn-preset:hover { background: #eff6ff; border-color: #3b82f6; color: #2563eb; transform: translateY(-1px); }
+        .checkbox-container { display: flex; align-items: center; gap: 8px; margin-top: 15px; padding: 10px 0; border-top: 1px solid #f1f5f9; }
+    </style>
+</head>
+<body class="bg-slate-50">
+
+    <div id="canvas-container"></div>
+
+    <div class="control-panel">
+        <h1 class="text-xl font-bold mb-1 text-slate-800 text-center">立方體截面教室</h1>
+        <p class="text-[10px] text-slate-400 mb-4 font-bold uppercase tracking-widest text-center">Interactive 3D Geometry</p>
+        
+        <div class="space-y-3">
+            <div>
+                <label>平面位移 (d) <span id="distVal" class="value-display">0.00</span></label>
+                <input type="range" id="planeDist" min="-1.5" max="1.5" step="0.01" value="0">
+            </div>
+
+            <div>
+                <label>傾斜角度 (Phi) <span id="rotXVal" class="value-display">54.7°</span></label>
+                <input type="range" id="planeRotX" min="0" max="180" step="0.1" value="54.7">
+                <p class="text-[10px] text-gray-400">控制平面相對於頂部的傾斜度</p>
+            </div>
+
+            <div>
+                <label>方位角度 (Theta) <span id="rotYVal" class="value-display">45.0°</span></label>
+                <input type="range" id="planeRotY" min="0" max="360" step="0.1" value="45">
+                <p class="text-[10px] text-gray-400">控制平面倒下的水平方向</p>
+            </div>
+        </div>
+
+        <div class="checkbox-container">
+            <input type="checkbox" id="showPlaneToggle" checked class="w-4 h-4 cursor-pointer">
+            <label for="showPlaneToggle" class="m-0 cursor-pointer text-sm">顯示紅色切割平面 (輔助)</label>
+        </div>
+
+        <div class="mt-4 grid grid-cols-2 gap-2">
+            <button id="toggleWireframe" class="py-2 bg-slate-700 text-white text-xs font-bold rounded-lg hover:bg-slate-800 transition shadow-sm">透視模式</button>
+            <button id="flipPlane" class="py-2 bg-indigo-600 text-white text-xs font-bold rounded-lg hover:bg-indigo-700 transition shadow-sm">翻轉切割方向</button>
+        </div>
+
+        <div class="mt-6 pt-4 border-t border-slate-200">
+            <p class="text-[11px] font-bold text-slate-500 mb-3 text-center">快速生成標準截面圖形</p>
+            <div class="grid grid-cols-2 gap-2">
+                <button onclick="setPreset(0, 0, 0, [0,5,0])" class="btn-preset">正方形</button>
+                <button onclick="setPreset(0, 45, 0, [5,3,0])" class="btn-preset">長方形</button>
+                <button onclick="setPreset(1.15, 54.7, 45, [4,4,4])" class="btn-preset">等邊三角形</button>
+                <button onclick="setPreset(0, 54.7, 45, [4,4,4])" class="btn-preset">正六邊形</button>
+                <button onclick="setPreset(0.55, 54.7, 45, [4,4,4])" class="btn-preset">五邊形</button>
+                <button onclick="setPreset(0.5, 30, 45, [4,3,4])" class="btn-preset">梯形</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+
+    <script>
+        let scene, camera, renderer, controls;
+        let cube, planeHelper, clippingPlane, sectionLine, sectionFill, ghostCube;
+        let wireframeMode = false;
+        let flipNormal = 1;
+
+        // 立方體 12 條稜邊
+        const cubeEdges = [
+            { a: new THREE.Vector3(-1, -1, -1), b: new THREE.Vector3(1, -1, -1) },
+            { a: new THREE.Vector3(-1, 1, -1), b: new THREE.Vector3(1, 1, -1) },
+            { a: new THREE.Vector3(-1, -1, 1), b: new THREE.Vector3(1, -1, 1) },
+            { a: new THREE.Vector3(-1, 1, 1), b: new THREE.Vector3(1, 1, 1) },
+            { a: new THREE.Vector3(-1, -1, -1), b: new THREE.Vector3(-1, 1, -1) },
+            { a: new THREE.Vector3(1, -1, -1), b: new THREE.Vector3(1, 1, -1) },
+            { a: new THREE.Vector3(-1, -1, 1), b: new THREE.Vector3(-1, 1, 1) },
+            { a: new THREE.Vector3(1, -1, 1), b: new THREE.Vector3(1, 1, 1) },
+            { a: new THREE.Vector3(-1, -1, -1), b: new THREE.Vector3(-1, -1, 1) },
+            { a: new THREE.Vector3(1, -1, -1), b: new THREE.Vector3(1, -1, 1) },
+            { a: new THREE.Vector3(-1, 1, -1), b: new THREE.Vector3(-1, 1, 1) },
+            { a: new THREE.Vector3(1, 1, -1), b: new THREE.Vector3(1, 1, 1) }
+        ];
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0xf8fafc);
+
+            camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(4, 4, 6);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.localClippingEnabled = true; 
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+
+            scene.add(new THREE.AmbientLight(0xffffff, 0.9));
+            const sun = new THREE.DirectionalLight(0xffffff, 0.4);
+            sun.position.set(10, 20, 10);
+            scene.add(sun);
+
+            // 1. 透明導引立方體 (永遠不消失)
+            const ghostMat = new THREE.MeshBasicMaterial({ 
+                color: 0x94a3b8, wireframe: true, transparent: true, opacity: 0.1 
+            });
+            ghostCube = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), ghostMat);
+            scene.add(ghostCube);
+
+            // 2. 被切割的實體立方體
+            clippingPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+            const cubeMat = new THREE.MeshPhongMaterial({
+                color: 0x3b82f6, side: THREE.DoubleSide,
+                clippingPlanes: [clippingPlane],
+                transparent: true, opacity: 0.7
+            });
+            cube = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), cubeMat);
+            scene.add(cube);
+
+            // 3. 立方體黑色外框 (受切割影響)
+            const edgeMat = new THREE.LineBasicMaterial({ color: 0x1e293b, clippingPlanes: [clippingPlane] });
+            const edgeLine = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(2,2,2)), edgeMat);
+            scene.add(edgeLine);
+
+            // 4. 截面輪廓與填充 (最頂層)
+            sectionLine = new THREE.LineLoop(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xff0000, linewidth: 3, depthTest: false }));
+            sectionLine.renderOrder = 100;
+            scene.add(sectionLine);
+
+            sectionFill = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide, transparent: true, opacity: 0.8, depthTest: false }));
+            sectionFill.renderOrder = 99;
+            scene.add(sectionFill);
+
+            // 5. 紅色輔助切割平面
+            planeHelper = new THREE.Mesh(
+                new THREE.PlaneGeometry(4.5, 4.5),
+                new THREE.MeshBasicMaterial({ color: 0xff0000, side: THREE.DoubleSide, transparent: true, opacity: 0.1, depthWrite: false })
+            );
+            scene.add(planeHelper);
+
+            scene.add(new THREE.AxesHelper(2));
+
+            // UI 事件
+            const inputs = ['planeDist', 'planeRotX', 'planeRotY'];
+            inputs.forEach(id => document.getElementById(id).addEventListener('input', updatePlane));
+            document.getElementById('showPlaneToggle').addEventListener('change', (e) => planeHelper.visible = e.target.checked);
+            document.getElementById('flipPlane').addEventListener('click', () => { flipNormal *= -1; updatePlane(); });
+            document.getElementById('toggleWireframe').addEventListener('click', () => {
+                wireframeMode = !wireframeMode;
+                cube.material.wireframe = wireframeMode;
+                cube.material.opacity = wireframeMode ? 0.2 : 0.7;
+            });
+
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+
+            updatePlane();
+            animate();
+        }
+
+        function setPreset(d, rx, ry, camPos) {
+            document.getElementById('planeDist').value = d;
+            document.getElementById('planeRotX').value = rx;
+            document.getElementById('planeRotY').value = ry;
+            updatePlane();
+
+            // 平滑移動相機視角
+            const startPos = camera.position.clone();
+            const endPos = new THREE.Vector3(...camPos);
+            let t = 0;
+            const animateCam = () => {
+                t += 0.05;
+                if (t <= 1) {
+                    camera.position.lerpVectors(startPos, endPos, t);
+                    camera.lookAt(0,0,0);
+                    requestAnimationFrame(animateCam);
+                }
+            };
+            animateCam();
+        }
+
+        function updatePlane() {
+            const d = parseFloat(document.getElementById('planeDist').value);
+            const phi = parseFloat(document.getElementById('planeRotX').value) * Math.PI / 180;
+            const theta = parseFloat(document.getElementById('planeRotY').value) * Math.PI / 180;
+
+            document.getElementById('distVal').innerText = d.toFixed(2);
+            document.getElementById('rotXVal').innerText = document.getElementById('planeRotX').value + '°';
+            document.getElementById('rotYVal').innerText = document.getElementById('planeRotY').value + '°';
+
+            // 球面座標法向量 (Phi 0~180 是頂到底, Theta 0~360 是繞中心轉)
+            const normal = new THREE.Vector3(
+                Math.sin(phi) * Math.cos(theta),
+                Math.cos(phi),
+                Math.sin(phi) * Math.sin(theta)
+            ).normalize();
+            
+            // 修正 ClippingPlane 常數與法向
+            const appliedNormal = normal.clone().multiplyScalar(flipNormal);
+            clippingPlane.normal.copy(appliedNormal);
+            clippingPlane.constant = d * flipNormal;
+
+            // 同步紅色的透明輔助平面
+            const planePos = normal.clone().multiplyScalar(-d);
+            planeHelper.position.copy(planePos);
+            planeHelper.lookAt(planePos.clone().add(normal));
+
+            calculateSection(normal, d);
+        }
+
+        function calculateSection(normal, d) {
+            const points = [];
+            const plane = new THREE.Plane(normal, d);
+            const line = new THREE.Line3();
+
+            cubeEdges.forEach(edge => {
+                line.start.copy(edge.a);
+                line.end.copy(edge.b);
+                const intersect = new THREE.Vector3();
+                if (plane.intersectLine(line, intersect)) {
+                    if (intersect.distanceTo(edge.a) + intersect.distanceTo(edge.b) <= edge.a.distanceTo(edge.b) + 0.002) {
+                        if (!points.some(p => p.distanceTo(intersect) < 0.001)) points.push(intersect);
+                    }
+                }
+            });
+
+            if (points.length >= 3) {
+                const center = new THREE.Vector3();
+                points.forEach(p => center.add(p));
+                center.divideScalar(points.length);
+
+                const v1 = points[0].clone().sub(center).normalize();
+                const v2 = new THREE.Vector3().crossVectors(normal, v1).normalize();
+                points.sort((a, b) => {
+                    const da = a.clone().sub(center);
+                    const db = b.clone().sub(center);
+                    return Math.atan2(da.dot(v2), da.dot(v1)) - Math.atan2(db.dot(v2), db.dot(v1));
+                });
+
+                sectionLine.geometry.dispose();
+                sectionLine.geometry = new THREE.BufferGeometry().setFromPoints(points);
+                sectionLine.visible = true;
+
+                const vertices = [];
+                for (let i = 1; i < points.length - 1; i++) {
+                    vertices.push(points[0].x, points[0].y, points[0].z, points[i].x, points[i].y, points[i].z, points[i+1].x, points[i+1].y, points[i+1].z);
+                }
+                sectionFill.geometry.dispose();
+                sectionFill.geometry = new THREE.BufferGeometry();
+                sectionFill.geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+                sectionFill.geometry.computeVertexNormals();
+                sectionFill.visible = true;
+            } else {
+                sectionLine.visible = sectionFill.visible = false;
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        window.onload = init;
+    </script>
+</body>
+</html>
